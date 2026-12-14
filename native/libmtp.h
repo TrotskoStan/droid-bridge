@@ -91,6 +91,7 @@ void LIBMTP_destroy_file_t(LIBMTP_file_t *file);
 LIBMTP_file_t *LIBMTP_new_file_t(void);
 
 int LIBMTP_Get_File_To_File(LIBMTP_mtpdevice_t *device, uint32_t id, char const * const path, LIBMTP_progressfunc_t const callback, void const * const data);
+int LIBMTP_Get_Thumbnail(LIBMTP_mtpdevice_t *device, uint32_t const id, unsigned char **data, unsigned int *size);
 int LIBMTP_Send_File_From_File(LIBMTP_mtpdevice_t *device, char const * const path, LIBMTP_file_t * const filedata, LIBMTP_progressfunc_t const callback, void const * const data);
 uint32_t LIBMTP_Create_Folder(LIBMTP_mtpdevice_t *device, char *name, uint32_t parent_id, uint32_t storage_id);
 int LIBMTP_Delete_Object(LIBMTP_mtpdevice_t *device, uint32_t object_id);

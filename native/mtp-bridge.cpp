@@ -25,6 +25,20 @@ static std::string escape_json(const char* s) {
     return res;
 }
 
+static std::string base64_encode(const unsigned char* data, size_t len) {
+    static const char* chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((len + 2) / 3) * 4);
+    for (size_t i = 0; i < len; i += 3) {
+        uint32_t val = (data[i] << 16) + ((i + 1 < len) ? (data[i + 1] << 8) : 0) + ((i + 2 < len) ? data[i + 2] : 0);
+        out.push_back(chars[(val >> 18) & 0x3F]);
+        out.push_back(chars[(val >> 12) & 0x3F]);
+        out.push_back((i + 1 < len) ? chars[(val >> 6) & 0x3F] : '=');
+        out.push_back((i + 2 < len) ? chars[val & 0x3F] : '=');
+    }
+    return out;
+}
+
 static int progress_callback(uint64_t const sent, uint64_t const total, void const * const data) {
     static int last_pct = -1;
     int pct = (total > 0) ? (int)((sent * 100) / total) : 0;
@@ -216,6 +230,20 @@ int main() {
                 std::cout << "{\"event\":\"done\",\"cmd\":\"rename\",\"id\":" << id << "}" << std::endl;
             } else {
                 std::cout << "{\"event\":\"error\",\"cmd\":\"rename\",\"message\":\"Не удалось переименовать\"}" << std::endl;
+            }
+        }
+        else if (cmd == "thumb" && args.size() >= 2) {
+            uint32_t id = (uint32_t)std::stoul(args[1]);
+            unsigned char *data = nullptr;
+            unsigned int size = 0;
+            int ret = LIBMTP_Get_Thumbnail(device, id, &data, &size);
+            if (ret == 0 && data && size > 0) {
+                std::string b64 = base64_encode(data, size);
+                free(data);
+                std::cout << "{\"event\":\"thumb\",\"id\":" << id << ",\"data\":\"" << b64 << "\"}" << std::endl;
+            } else {
+                if (data) free(data);
+                std::cout << "{\"event\":\"thumb\",\"id\":" << id << ",\"data\":\"\"}" << std::endl;
             }
         }
         else {

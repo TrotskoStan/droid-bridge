@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, Menu } from 'electron'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mtpManager } from './mtpManager'
@@ -26,6 +26,10 @@ function createWindow() {
     }
   })
 
+  win.on('closed', () => {
+    win = null
+  })
+
   if (VITE_DEV_SERVER_URL) {
     win.loadURL(VITE_DEV_SERVER_URL)
   } else {
@@ -43,6 +47,10 @@ ipcMain.handle('mtp:disconnect', () => {
 
 ipcMain.handle('mtp:ls', async (_event, parentId: number, storageId?: number) => {
   return await mtpManager.listDir(parentId, storageId)
+})
+
+ipcMain.handle('mtp:thumb', async (_event, id: number) => {
+  return await mtpManager.getThumbnail(id)
 })
 
 ipcMain.handle('mtp:download', async (_event, id: number, fileName: string) => {
@@ -89,13 +97,46 @@ ipcMain.handle('mtp:rename', async (_event, id: number, newName: string) => {
   await mtpManager.renameObject(id, newName)
 })
 
+ipcMain.on('mtp:context-menu', (event, item: { id: number; name: string; isDir: boolean }) => {
+  const senderWin = BrowserWindow.fromWebContents(event.sender)
+  if (!senderWin) return
+
+  const menu = Menu.buildFromTemplate([
+    ...(!item.isDir
+      ? [
+        {
+          label: 'Скачать на Mac',
+          click: () => senderWin.webContents.send('mtp:menu-action', { action: 'download', item })
+        },
+        { type: 'separator' as const }
+      ]
+      : []),
+    {
+      label: 'Переименовать',
+      click: () => senderWin.webContents.send('mtp:menu-action', { action: 'rename', item })
+    },
+    {
+      label: 'Удалить',
+      click: () => senderWin.webContents.send('mtp:menu-action', { action: 'delete', item })
+    }
+  ])
+
+  menu.popup({ window: senderWin })
+})
+
+const cleanupAndExit = () => {
+  mtpManager.disconnect()
+  app.exit(0)
+}
+
+process.on('SIGINT', cleanupAndExit)
+process.on('SIGTERM', cleanupAndExit)
+process.on('SIGHUP', cleanupAndExit)
 
 app.on('window-all-closed', () => {
   mtpManager.disconnect()
-  if (process.platform !== 'darwin') {
-    app.quit()
-    win = null
-  }
+  app.quit()
+  win = null
 })
 
 app.on('before-quit', () => {

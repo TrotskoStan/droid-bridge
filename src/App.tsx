@@ -34,6 +34,7 @@ declare global {
       connect: () => Promise<DeviceInfo>
       disconnect: () => Promise<void>
       ls: (parentId: number, storageId?: number) => Promise<MtpItem[]>
+      thumb: (id: number) => Promise<string | null>
       download: (id: number, fileName: string) => Promise<{ canceled: boolean; filePath?: string }>
       uploadDialog: (parentId: number, storageId?: number) => Promise<{ canceled: boolean; count?: number }>
       uploadPaths: (paths: string[], parentId: number, storageId?: number) => Promise<{ count: number }>
@@ -41,6 +42,8 @@ declare global {
       mkdir: (name: string, parentId: number, storageId?: number) => Promise<void>
       rm: (id: number) => Promise<void>
       rename: (id: number, newName: string) => Promise<void>
+      showContextMenu: (item: { id: number; name: string; isDir: boolean }) => void
+      onMenuAction: (cb: (payload: { action: 'download' | 'rename' | 'delete'; item: MtpItem }) => void) => () => void
       onProgress: (cb: (data: { sent: number; total: number; percent: number }) => void) => () => void
       onDisconnected: (cb: () => void) => () => void
     }
@@ -78,6 +81,114 @@ function getStorageLabel(storage: MtpStorage, index: number): string {
   return 'Внутренняя память'
 }
 
+const MEDIA_EXT = /\.(jpe?g|png|webp|heic|gif|mp4|mov|mkv|avi|flv)$/i
+
+function useThumbnail(item: MtpItem) {
+  const [thumbUrl, setThumbUrl] = useState<string | null>(null)
+  const ref = useRef<any>(null)
+  const requestedRef = useRef(false)
+
+  useEffect(() => {
+    if (item.isDir || !MEDIA_EXT.test(item.name) || requestedRef.current) return
+    const el = ref.current
+    if (!el) return
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting && !requestedRef.current) {
+          requestedRef.current = true
+          observer.disconnect()
+          window.mtp.thumb(item.id).then((url) => {
+            if (url) setThumbUrl(url)
+          })
+        }
+      },
+      { rootMargin: '160px' }
+    )
+
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [item.id, item.isDir, item.name])
+
+  return { thumbUrl, ref }
+}
+
+function FileRow({
+  item,
+  selected,
+  onSelect,
+  onOpen,
+  onContextMenu
+}: {
+  item: MtpItem
+  selected: boolean
+  onSelect: () => void
+  onOpen: () => void
+  onContextMenu: (e: React.MouseEvent) => void
+}) {
+  const { thumbUrl, ref } = useThumbnail(item)
+
+  return (
+    <tr
+      ref={ref}
+      className={`item-row ${selected ? 'selected' : ''}`}
+      onClick={onSelect}
+      onDoubleClick={onOpen}
+      onContextMenu={onContextMenu}
+    >
+      <td>
+        <div className="name-cell">
+          {thumbUrl ? (
+            <img className="item-thumb" src={thumbUrl} alt="" />
+          ) : (
+            <span className="item-icon">{item.isDir ? '📁' : MEDIA_EXT.test(item.name) ? '🖼️' : '📄'}</span>
+          )}
+          <span>{item.name}</span>
+        </div>
+      </td>
+      <td className="muted">{item.isDir ? '—' : formatBytes(item.size)}</td>
+      <td className="muted">{formatDate(item.mtime)}</td>
+    </tr>
+  )
+}
+
+function FileCard({
+  item,
+  selected,
+  onSelect,
+  onOpen,
+  onContextMenu,
+}: {
+  item: MtpItem
+  selected: boolean
+  onSelect: () => void
+  onOpen: () => void
+  onContextMenu: (e: React.MouseEvent) => void
+}) {
+  const { thumbUrl, ref } = useThumbnail(item)
+
+  return (
+    <div
+      ref={ref}
+      className={`grid-card ${selected ? 'selected' : ''}`}
+      onClick={onSelect}
+      onDoubleClick={onOpen}
+      onContextMenu={onContextMenu}
+    >
+      <div className="grid-card__preview">
+        {thumbUrl ? (
+          <img src={thumbUrl} alt="" />
+        ) : (
+          <span>{item.isDir ? '📁' : MEDIA_EXT.test(item.name) ? '🖼️' : '📄'}</span>
+        )}
+      </div>
+      <div className="grid-card__name" title={item.name}>
+        {item.name}
+      </div>
+    </div>
+  )
+}
+
 export function App() {
   const [device, setDevice] = useState<DeviceInfo | null>(null)
   const [activeStorageId, setActiveStorageId] = useState<number | undefined>(undefined)
@@ -89,6 +200,7 @@ export function App() {
   const [isDragOver, setIsDragOver] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [statusText, setStatusText] = useState('Готов к подключению')
+  const [viewMode, setViewMode] = useState<'list' | 'grid'>('list')
 
   const [modalMode, setModalMode] = useState<'mkdir' | 'rename' | null>(null)
   const [modalInput, setModalInput] = useState('')
@@ -97,6 +209,20 @@ export function App() {
   const currentFolderId = crumbs[crumbs.length - 1]?.id ?? 0
   const selectedItem = items.find((i) => i.id === selectedId) || null
   const activeStorage = device?.storages.find((s) => s.id === activeStorageId) || device?.storages[0]
+
+  useEffect(() => {
+    return window.mtp.onMenuAction(({ action, item }) => {
+      setSelectedId(item.id)
+      if (action === 'download') {
+        handleDownload(item)
+      } else if (action === 'rename') {
+        setModalInput(item.name)
+        setModalMode('rename')
+      } else if (action === 'delete') {
+        deleteItemById(item)
+      }
+    })
+  })
 
   useEffect(() => {
     const offProgress = window.mtp.onProgress((data) => {
@@ -139,6 +265,23 @@ export function App() {
       setError(e.message || 'Ошибка чтения папки')
       setStatusText('Ошибка чтения')
     } finally {
+      setLoading(false)
+    }
+  }
+
+  const deleteItemById = async (target: MtpItem) => {
+    if (busyTransfer) return
+    const ok = window.confirm(`Удалить «${target.name}» с телефона?`)
+    if (!ok) return
+
+    setLoading(true)
+    setError(null)
+    try {
+      await window.mtp.rm(target.id)
+      setLoading(false)
+      await refreshCurrent()
+    } catch (e: any) {
+      setError(e.message || 'Не удалось удалить')
       setLoading(false)
     }
   }
@@ -359,13 +502,14 @@ export function App() {
             {device && crumbs.length > 1 && (
               <button
                 className="btn"
+                title="Назад"
                 disabled={loading || busyTransfer}
                 onClick={() => {
                   const prev = crumbs.slice(0, -1)
                   openFolder(prev[prev.length - 1].id, prev)
                 }}
               >
-                ← Назад
+                ←
               </button>
             )}
             <div className="breadcrumbs">
@@ -381,58 +525,51 @@ export function App() {
           <div className="toolbar__right">
             {device && (
               <>
+                <div className="view-toggle">
+                  <button
+                    title="Список"
+                    className={viewMode === 'list' ? 'active' : ''}
+                    onClick={() => setViewMode('list')}
+                  >
+                    ☰
+                  </button>
+                  <button
+                    title="Сетка"
+                    className={viewMode === 'grid' ? 'active' : ''}
+                    onClick={() => setViewMode('grid')}
+                  >
+                    ⊞
+                  </button>
+                </div>
+
                 <button
                   className="btn"
+                  title="Новая папка"
                   disabled={loading || busyTransfer}
                   onClick={() => {
                     setModalInput('')
                     setModalMode('mkdir')
                   }}
                 >
-                  + Папка
+                  + 📁
                 </button>
+
                 <button
                   className="btn btn--primary"
                   disabled={loading || busyTransfer}
                   onClick={handleUploadDialog}
                 >
-                  ↑ Загрузить с Mac
+                  ↑ Загрузить
                 </button>
               </>
             )}
 
-            {selectedItem && (
-              <>
-                {!selectedItem.isDir && (
-                  <button
-                    className="btn btn--primary"
-                    disabled={loading || busyTransfer}
-                    onClick={() => handleDownload(selectedItem)}
-                  >
-                    ↓ Скачать
-                  </button>
-                )}
-                <button
-                  className="btn"
-                  disabled={loading || busyTransfer}
-                  onClick={() => {
-                    setModalInput(selectedItem.name)
-                    setModalMode('rename')
-                  }}
-                >
-                  Переименовать
-                </button>
-                <button
-                  className="btn btn--danger"
-                  disabled={loading || busyTransfer}
-                  onClick={handleDelete}
-                >
-                  Удалить
-                </button>
-              </>
-            )}
-
-            <button className="btn" onClick={handleConnect} disabled={loading || busyTransfer}>
+            <button
+              className="btn"
+              title={device ? 'Переподключить' : 'Подключить USB'}
+              onClick={handleConnect}
+              disabled={loading || busyTransfer}
+            >
               {device ? '↻' : 'Подключить USB'}
             </button>
           </div>
@@ -454,31 +591,50 @@ export function App() {
                 {error}
               </div>
             )}
-            <table>
-              <thead>
-                <tr>
-                  <th>Имя</th>
-                  <th style={{ width: 120 }}>Размер</th>
-                  <th style={{ width: 180 }}>Дата изменения</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((item) => (
-                  <tr
-                    key={item.id}
-                    className={`item-row ${selectedId === item.id ? 'selected' : ''}`}
-                    onClick={() => setSelectedId(item.id)}
-                    onDoubleClick={() => handleDoubleClick(item)}
-                  >
-                    <td>
-                      {item.isDir ? '📁' : '📄'} {item.name}
-                    </td>
-                    <td className="muted">{item.isDir ? '—' : formatBytes(item.size)}</td>
-                    <td className="muted">{formatDate(item.mtime)}</td>
+            {viewMode === 'list' ? (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Имя</th>
+                    <th style={{ width: 120 }}>Размер</th>
+                    <th style={{ width: 180 }}>Дата изменения</th>
                   </tr>
+                </thead>
+                <tbody>
+                  {items.map((item) => (
+                    <FileRow
+                      key={item.id}
+                      item={item}
+                      selected={selectedId === item.id}
+                      onSelect={() => setSelectedId(item.id)}
+                      onOpen={() => handleDoubleClick(item)}
+                      onContextMenu={(e) => {
+                        e.preventDefault()
+                        setSelectedId(item.id)
+                        window.mtp.showContextMenu(item)
+                      }}
+                    />
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <div className="file-grid" onClick={(e) => e.target === e.currentTarget && setSelectedId(null)}>
+                {items.map((item) => (
+                  <FileCard
+                    key={item.id}
+                    item={item}
+                    selected={selectedId === item.id}
+                    onSelect={() => setSelectedId(item.id)}
+                    onOpen={() => handleDoubleClick(item)}
+                    onContextMenu={(e) => {
+                      e.preventDefault()
+                      setSelectedId(item.id)
+                      window.mtp.showContextMenu(item)
+                    }}
+                  />
                 ))}
-              </tbody>
-            </table>
+              </div>
+            )}
           </div>
         )}
 

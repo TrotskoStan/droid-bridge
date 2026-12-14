@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('mtp', {
   connect: () => ipcRenderer.invoke('mtp:connect'),
   disconnect: () => ipcRenderer.invoke('mtp:disconnect'),
   ls: (parentId: number, storageId?: number) => ipcRenderer.invoke('mtp:ls', parentId, storageId),
+  thumb: (id: number) => ipcRenderer.invoke('mtp:thumb', id),
   download: (id: number, fileName: string) => ipcRenderer.invoke('mtp:download', id, fileName),
   uploadDialog: (parentId: number, storageId?: number) => ipcRenderer.invoke('mtp:upload-dialog', parentId, storageId),
   uploadPaths: (paths: string[], parentId: number, storageId?: number) =>
@@ -16,6 +17,13 @@ contextBridge.exposeInMainWorld('mtp', {
     const listener = (_: unknown, data: { sent: number; total: number; percent: number }) => cb(data)
     ipcRenderer.on('mtp:progress', listener)
     return () => ipcRenderer.removeListener('mtp:progress', listener)
+  },
+  showContextMenu: (item: { id: number; name: string; isDir: boolean }) =>
+    ipcRenderer.send('mtp:context-menu', item),
+  onMenuAction: (cb: (payload: { action: 'download' | 'rename' | 'delete'; item: any }) => void) => {
+    const listener = (_: unknown, payload: any) => cb(payload)
+    ipcRenderer.on('mtp:menu-action', listener)
+    return () => ipcRenderer.removeListener('mtp:menu-action', listener)
   },
   onDisconnected: (cb: () => void) => {
     const listener = () => cb()
