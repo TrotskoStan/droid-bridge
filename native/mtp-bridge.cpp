@@ -139,7 +139,7 @@ int main() {
         }
         else if (cmd == "put" && args.size() >= 3) {
             std::string src = args[1];
-            uint32_t parent_id = (uint32_t)std::stoul(args[2]);
+            uint32_t parent_id = (args[2] != "0") ? (uint32_t)std::stoul(args[2]) : 0xffffffff;
             struct stat st;
             if (stat(src.c_str(), &st) != 0) {
                 std::cout << "{\"event\":\"error\",\"cmd\":\"put\",\"message\":\"Локальный файл не найден\"}" << std::endl;
@@ -167,7 +167,7 @@ int main() {
         }
         else if (cmd == "mkdir" && args.size() >= 3) {
             std::string name = args[1];
-            uint32_t parent_id = (uint32_t)std::stoul(args[2]);
+            uint32_t parent_id = (args[2] != "0") ? (uint32_t)std::stoul(args[2]) : 0xffffffff;
             char* cname = strdup(name.c_str());
             uint32_t new_id = LIBMTP_Create_Folder(device, cname, parent_id, default_storage);
             free(cname);

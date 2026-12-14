@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import './App.scss'
 
 interface DeviceInfo {
@@ -30,6 +30,12 @@ declare global {
       disconnect: () => Promise<void>
       ls: (parentId: number) => Promise<MtpItem[]>
       download: (id: number, fileName: string) => Promise<{ canceled: boolean; filePath?: string }>
+      uploadDialog: (parentId: number) => Promise<{ canceled: boolean; count?: number }>
+      uploadPaths: (paths: string[], parentId: number) => Promise<{ count: number }>
+      getPathForFile: (file: File) => string
+      mkdir: (name: string, parentId: number) => Promise<void>
+      rm: (id: number) => Promise<void>
+      rename: (id: number, newName: string) => Promise<void>
       onProgress: (cb: (data: { sent: number; total: number; percent: number }) => void) => () => void
       onDisconnected: (cb: () => void) => () => void
     }
@@ -65,27 +71,45 @@ export function App() {
   const [crumbs, setCrumbs] = useState<Crumb[]>([{ id: 0, name: 'Внутренняя память' }])
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [loading, setLoading] = useState(false)
+  const [busyTransfer, setBusyTransfer] = useState(false)
+  const [isDragOver, setIsDragOver] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [progress, setProgress] = useState<number | null>(null)
   const [statusText, setStatusText] = useState('Готов к подключению')
+
+  // Модальное окно для создания папки и переименования
+  const [modalMode, setModalMode] = useState<'mkdir' | 'rename' | null>(null)
+  const [modalInput, setModalInput] = useState('')
+
+  // Для подсчёта скорости передачи (МБ/с)
+  const transferStartRef = useRef<{ time: number; bytes: number }>({ time: 0, bytes: 0 })
+
+  const currentFolderId = crumbs[crumbs.length - 1]?.id ?? 0
+  const selectedItem = items.find((i) => i.id === selectedId) || null
 
   useEffect(() => {
     const offProgress = window.mtp.onProgress((data) => {
-      setProgress(data.percent)
-      setStatusText(`Скачивание: ${data.percent}% (${formatBytes(data.sent)} / ${formatBytes(data.total)})`)
+      const now = Date.now()
+      if (data.sent === 0 || transferStartRef.current.time === 0) {
+        transferStartRef.current = { time: now, bytes: data.sent }
+      }
+      const elapsedSec = (now - transferStartRef.current.time) / 1000
+      const speed = elapsedSec > 0.3 ? `${formatBytes(data.sent / elapsedSec)}/с` : '...'
+      setStatusText(`Передача: ${data.percent}% (${formatBytes(data.sent)} / ${formatBytes(data.total)}) · ${speed}`)
     })
+
     const offDisconnect = window.mtp.onDisconnected(() => {
       setDevice(null)
       setItems([])
       setStatusText('Устройство отключено')
     })
+
     return () => {
       offProgress()
       offDisconnect()
     }
   }, [])
 
-    const openFolder = async (folderId: number, nextCrumbs?: Crumb[]) => {
+  const openFolder = async (folderId: number, nextCrumbs?: Crumb[]) => {
     if (loading) return
     setLoading(true)
     setError(null)
@@ -104,6 +128,8 @@ export function App() {
     }
   }
 
+  const refreshCurrent = () => openFolder(currentFolderId)
+
   const handleConnect = async () => {
     setLoading(true)
     setError(null)
@@ -112,10 +138,15 @@ export function App() {
       const info = await window.mtp.connect()
       setDevice(info)
       const rootCrumbs = [{ id: 0, name: 'Внутренняя память' }]
-      await openFolder(0, rootCrumbs)
+      setCrumbs(rootCrumbs)
+      const list = await window.mtp.ls(0)
+      setItems(list)
+      setSelectedId(null)
+      setStatusText(`Объектов: ${list.length}`)
     } catch (e: any) {
       setError(e.message || 'Не удалось подключиться')
       setStatusText('Ошибка подключения')
+    } finally {
       setLoading(false)
     }
   }
@@ -129,23 +160,102 @@ export function App() {
   }
 
   const handleDownload = async (item: MtpItem) => {
-    if (item.isDir) return
+    if (item.isDir || busyTransfer) return
+    setBusyTransfer(true)
+    setError(null)
+    transferStartRef.current = { time: 0, bytes: 0 }
     try {
-      setProgress(0)
       const res = await window.mtp.download(item.id, item.name)
-      if (!res.canceled) {
-        setStatusText(`Сохранено: ${item.name}`)
-      } else {
-        setStatusText(`Объектов: ${items.length}`)
-      }
+      setStatusText(res.canceled ? `Объектов: ${items.length}` : `Скачано: ${item.name}`)
     } catch (e: any) {
       setError(e.message || 'Ошибка скачивания')
     } finally {
-      setProgress(null)
+      setBusyTransfer(false)
     }
   }
 
-  const selectedItem = items.find((i) => i.id === selectedId) || null
+  const handleUploadDialog = async () => {
+    if (!device || busyTransfer) return
+    setBusyTransfer(true)
+    setError(null)
+    transferStartRef.current = { time: 0, bytes: 0 }
+    try {
+      const res = await window.mtp.uploadDialog(currentFolderId)
+      if (!res.canceled) {
+        await refreshCurrent()
+        setStatusText(`Загружено файлов: ${res.count}`)
+      }
+    } catch (e: any) {
+      setError(e.message || 'Ошибка загрузки на телефон')
+    } finally {
+      setBusyTransfer(false)
+    }
+  }
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault()
+    setIsDragOver(false)
+    if (!device || busyTransfer) return
+
+    const files = Array.from(e.dataTransfer.files)
+    if (files.length === 0) return
+
+    const paths = files.map((f) => window.mtp.getPathForFile(f)).filter(Boolean)
+    if (paths.length === 0) return
+
+    setBusyTransfer(true)
+    setError(null)
+    transferStartRef.current = { time: 0, bytes: 0 }
+    try {
+      await window.mtp.uploadPaths(paths, currentFolderId)
+      await refreshCurrent()
+      setStatusText(`Загружено по Drag & Drop: ${paths.length}`)
+    } catch (e: any) {
+      setError(e.message || 'Ошибка перетаскивания на телефон')
+    } finally {
+      setBusyTransfer(false)
+    }
+  }
+
+  const handleDelete = async () => {
+    if (!selectedItem || busyTransfer) return
+    const ok = window.confirm(`Удалить «${selectedItem.name}» с телефона?`)
+    if (!ok) return
+
+    setLoading(true)
+    setError(null)
+    try {
+      await window.mtp.rm(selectedItem.id)
+      setLoading(false)
+      await refreshCurrent()
+    } catch (e: any) {
+      setError(e.message || 'Не удалось удалить')
+      setLoading(false)
+    }
+  }
+
+  const submitModal = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const name = modalInput.trim()
+    if (!name) return
+
+    setModalMode(null)
+    setLoading(true)
+    setError(null)
+    try {
+      if (modalMode === 'mkdir') {
+        await window.mtp.mkdir(name, currentFolderId)
+      } else if (modalMode === 'rename' && selectedItem) {
+        await window.mtp.rename(selectedItem.id, name)
+      }
+      setLoading(false)
+      await refreshCurrent()
+    } catch (e: any) {
+      setError(e.message || 'Ошибка операции')
+      setLoading(false)
+    }
+  }
+
   const usedSpace = device ? device.totalSpace - device.freeSpace : 0
   const usedPercent = device && device.totalSpace > 0 ? Math.round((usedSpace / device.totalSpace) * 100) : 0
 
@@ -206,12 +316,21 @@ export function App() {
         )}
       </aside>
 
-      <main className="main-area">
+      <main
+        className={`main-area ${isDragOver ? 'drag-over' : ''}`}
+        onDragOver={(e) => {
+          e.preventDefault()
+          if (device) setIsDragOver(true)
+        }}
+        onDragLeave={() => setIsDragOver(false)}
+        onDrop={handleDrop}
+      >
         <header className="toolbar">
           <div className="toolbar__left">
             {device && crumbs.length > 1 && (
               <button
                 className="btn"
+                disabled={loading || busyTransfer}
                 onClick={() => {
                   const prev = crumbs.slice(0, -1)
                   openFolder(prev[prev.length - 1].id, prev)
@@ -231,17 +350,61 @@ export function App() {
           </div>
 
           <div className="toolbar__right">
-            {selectedItem && !selectedItem.isDir && (
-              <button
-                className="btn btn--primary"
-                disabled={progress !== null}
-                onClick={() => handleDownload(selectedItem)}
-              >
-                Скачать на Mac
-              </button>
+            {device && (
+              <>
+                <button
+                  className="btn"
+                  disabled={loading || busyTransfer}
+                  onClick={() => {
+                    setModalInput('')
+                    setModalMode('mkdir')
+                  }}
+                >
+                  + Папка
+                </button>
+                <button
+                  className="btn btn--primary"
+                  disabled={loading || busyTransfer}
+                  onClick={handleUploadDialog}
+                >
+                  ↑ Загрузить с Mac
+                </button>
+              </>
             )}
-            <button className="btn" onClick={handleConnect} disabled={loading}>
-              {device ? 'Переподключить' : 'Подключить USB'}
+
+            {selectedItem && (
+              <>
+                {!selectedItem.isDir && (
+                  <button
+                    className="btn btn--primary"
+                    disabled={loading || busyTransfer}
+                    onClick={() => handleDownload(selectedItem)}
+                  >
+                    ↓ Скачать
+                  </button>
+                )}
+                <button
+                  className="btn"
+                  disabled={loading || busyTransfer}
+                  onClick={() => {
+                    setModalInput(selectedItem.name)
+                    setModalMode('rename')
+                  }}
+                >
+                  Переименовать
+                </button>
+                <button
+                  className="btn btn--danger"
+                  disabled={loading || busyTransfer}
+                  onClick={handleDelete}
+                >
+                  Удалить
+                </button>
+              </>
+            )}
+
+            <button className="btn" onClick={handleConnect} disabled={loading || busyTransfer}>
+              {device ? '↻' : 'Подключить USB'}
             </button>
           </div>
         </header>
@@ -256,7 +419,7 @@ export function App() {
             </button>
           </div>
         ) : (
-          <div className="file-list">
+          <div className="file-list" onClick={(e) => e.target === e.currentTarget && setSelectedId(null)}>
             {error && (
               <div className="error-box" style={{ marginBottom: 10 }}>
                 {error}
@@ -295,6 +458,28 @@ export function App() {
           <span>{device ? `USB · MTP (${device.model})` : 'Ожидание USB'}</span>
         </footer>
       </main>
+
+      {modalMode && (
+        <div className="modal-backdrop" onClick={() => setModalMode(null)}>
+          <form className="modal-box" onClick={(e) => e.stopPropagation()} onSubmit={submitModal}>
+            <h4>{modalMode === 'mkdir' ? 'Новая папка на телефоне' : 'Переименовать'}</h4>
+            <input
+              autoFocus
+              value={modalInput}
+              onChange={(e) => setModalInput(e.target.value)}
+              placeholder="Введите имя..."
+            />
+            <div className="modal-actions">
+              <button type="button" className="btn" onClick={() => setModalMode(null)}>
+                Отмена
+              </button>
+              <button type="submit" className="btn btn--primary">
+                Сохранить
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   )
 }

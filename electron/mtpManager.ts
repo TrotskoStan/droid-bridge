@@ -174,6 +174,22 @@ class MtpManager {
   public async downloadFile(id: number, destPath: string): Promise<void> {
     await this.sendCommand(`get ${id} "${destPath}"`)
   }
+
+    public async uploadFile(srcPath: string, parentId = 0): Promise<void> {
+    await this.sendCommand(`put "${srcPath}" ${parentId}`)
+  }
+
+  public async createFolder(name: string, parentId = 0): Promise<void> {
+    await this.sendCommand(`mkdir "${name}" ${parentId}`)
+  }
+
+  public async deleteObject(id: number): Promise<void> {
+    await this.sendCommand(`rm ${id}`)
+  }
+
+  public async renameObject(id: number, newName: string): Promise<void> {
+    await this.sendCommand(`rename ${id} "${newName}"`)
+  }
 }
 
 export const mtpManager = new MtpManager()

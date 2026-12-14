@@ -56,6 +56,39 @@ ipcMain.handle('mtp:download', async (_event, id: number, fileName: string) => {
   return { canceled: false, filePath }
 })
 
+ipcMain.handle('mtp:upload-dialog', async (_event, parentId: number) => {
+  if (!win) return { canceled: true }
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    properties: ['openFile', 'multiSelections']
+  })
+  if (canceled || filePaths.length === 0) return { canceled: true }
+
+  for (const filePath of filePaths) {
+    await mtpManager.uploadFile(filePath, parentId)
+  }
+  return { canceled: false, count: filePaths.length }
+})
+
+ipcMain.handle('mtp:upload-paths', async (_event, filePaths: string[], parentId: number) => {
+  for (const filePath of filePaths) {
+    await mtpManager.uploadFile(filePath, parentId)
+  }
+  return { count: filePaths.length }
+})
+
+ipcMain.handle('mtp:mkdir', async (_event, name: string, parentId: number) => {
+  await mtpManager.createFolder(name, parentId)
+})
+
+ipcMain.handle('mtp:rm', async (_event, id: number) => {
+  await mtpManager.deleteObject(id)
+})
+
+ipcMain.handle('mtp:rename', async (_event, id: number, newName: string) => {
+  await mtpManager.renameObject(id, newName)
+})
+
+
 app.on('window-all-closed', () => {
   mtpManager.disconnect()
   if (process.platform !== 'darwin') {

@@ -1,30 +1,38 @@
-# React + TypeScript + Vite
+# DroidBridge
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+A native-feeling **macOS Finder-style** desktop file manager for transferring files between **macOS (Apple Silicon)** and **Android devices** over USB using the **MTP (Media Transfer Protocol)**.
 
-Currently, two official plugins are available:
+## Features
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react/README.md) uses [Babel](https://babeljs.io/) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+- **Zero System Footprint:** Bundles `libmtp`, `libusb`, and a custom lightweight C++ bridge directly inside the app (`resources/`). No global Homebrew packages or background daemons left on your Mac.
+- **Finder-Like Interface:** Clean dark-mode macOS UI with sidebar quick access (`DCIM`, `Download`, `Pictures`, `Documents`, `Movies`), breadcrumbs, and storage usage bar.
+- **Fast Folder Browsing:** Uses uncached MTP session handling (`0xffffffff` root addressing) to open folders instantly without scanning the entire device.
+- **Two-Way File Transfers:**
+  - **Android → Mac:** Download files with real-time progress and transfer speed (`MB/s`).
+  - **Mac → Android:** Upload multiple files via file dialog or native **Drag & Drop** directly from Finder.
+- **File Management:** Create folders, rename, and delete files or directories on your Android device.
 
-## Expanding the ESLint configuration
+## Tech Stack
 
-If you are developing a production application, we recommend updating the configuration to enable type aware lint rules:
+- **UI:** Electron, React, TypeScript, SCSS
+- **Core / IPC:** Node.js (`child_process` queue manager)
+- **MTP Engine:** Custom C++ CLI bridge (`native/mtp-bridge.cpp`) linked against portable `libmtp` & `libusb`
 
-- Configure the top-level `parserOptions` property like this:
+## Getting Started
 
-```js
-export default {
-  // other rules...
-  parserOptions: {
-    ecmaVersion: 'latest',
-    sourceType: 'module',
-    project: ['./tsconfig.json', './tsconfig.node.json'],
-    tsconfigRootDir: __dirname,
-  },
-}
-```
+### Prerequisites
+- macOS (Apple Silicon `arm64`)
+- Node.js `v20+`
+- Xcode Command Line Tools (`clang++`, `install_name_tool`, `codesign`) — only needed if rebuilding the native bridge
 
-- Replace `plugin:@typescript-eslint/recommended` to `plugin:@typescript-eslint/recommended-type-checked` or `plugin:@typescript-eslint/strict-type-checked`
-- Optionally add `plugin:@typescript-eslint/stylistic-type-checked`
-- Install [eslint-plugin-react](https://github.com/jsx-eslint/eslint-plugin-react) and add `plugin:react/recommended` & `plugin:react/jsx-runtime` to the `extends` list
+### Installation & Development
+
+```bash
+# Install dependencies
+npm install
+
+# (Optional) Rebuild the native C++ MTP bridge
+npm run build:mtp
+
+# Run in development mode
+npm run dev
