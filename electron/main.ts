@@ -1,0 +1,77 @@
+import { app, BrowserWindow, ipcMain, dialog } from 'electron'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { mtpManager } from './mtpManager'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+process.env.DIST = path.join(__dirname, '../dist')
+process.env.VITE_PUBLIC = app.isPackaged
+  ? process.env.DIST
+  : path.join(process.env.DIST, '../public')
+
+let win: BrowserWindow | null = null
+const VITE_DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL']
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1020,
+    height: 680,
+    minWidth: 780,
+    minHeight: 500,
+    titleBarStyle: 'hiddenInset',
+    backgroundColor: '#1e1e1e',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.mjs')
+    }
+  })
+
+  if (VITE_DEV_SERVER_URL) {
+    win.loadURL(VITE_DEV_SERVER_URL)
+  } else {
+    win.loadFile(path.join(process.env.DIST!, 'index.html'))
+  }
+}
+
+ipcMain.handle('mtp:connect', async () => {
+  return await mtpManager.connect(win)
+})
+
+ipcMain.handle('mtp:disconnect', () => {
+  mtpManager.disconnect()
+})
+
+ipcMain.handle('mtp:ls', async (_event, parentId: number) => {
+  return await mtpManager.listDir(parentId)
+})
+
+ipcMain.handle('mtp:download', async (_event, id: number, fileName: string) => {
+  if (!win) return { canceled: true }
+  const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    defaultPath: path.join(app.getPath('downloads'), fileName)
+  })
+  if (canceled || !filePath) return { canceled: true }
+
+  await mtpManager.downloadFile(id, filePath)
+  return { canceled: false, filePath }
+})
+
+app.on('window-all-closed', () => {
+  mtpManager.disconnect()
+  if (process.platform !== 'darwin') {
+    app.quit()
+    win = null
+  }
+})
+
+app.on('before-quit', () => {
+  mtpManager.disconnect()
+})
+
+app.on('activate', () => {
+  if (BrowserWindow.getAllWindows().length === 0) {
+    createWindow()
+  }
+})
+
+app.whenReady().then(createWindow)
