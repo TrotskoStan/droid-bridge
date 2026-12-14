@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, Menu } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, Menu, powerSaveBlocker } from 'electron'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mtpManager } from './mtpManager'
@@ -53,16 +53,29 @@ ipcMain.handle('mtp:thumb', async (_event, id: number) => {
   return await mtpManager.getThumbnail(id)
 })
 
-ipcMain.handle('mtp:download', async (_event, id: number, fileName: string) => {
+ipcMain.on('mtp:cancel', () => {
+  mtpManager.cancelTransfer()
+})
+
+ipcMain.handle('mtp:download', async (_event, id: number, fileName: string, fileSize = 0) => {
   if (!win) return { canceled: true }
   const { canceled, filePath } = await dialog.showSaveDialog(win, {
     defaultPath: path.join(app.getPath('downloads'), fileName)
   })
   if (canceled || !filePath) return { canceled: true }
 
-  await mtpManager.downloadFile(id, filePath)
-  return { canceled: false, filePath }
+  const blockerId = powerSaveBlocker.start('prevent-app-suspension')
+  try {
+    await mtpManager.downloadFile(id, filePath, fileSize)
+    return { canceled: false, filePath }
+  } catch (e: any) {
+    if (e.message === 'CANCELED') return { canceled: true }
+    throw e
+  } finally {
+    powerSaveBlocker.stop(blockerId)
+  }
 })
+
 
 ipcMain.handle('mtp:upload-dialog', async (_event, parentId: number, storageId?: number) => {
   if (!win) return { canceled: true }
@@ -71,17 +84,33 @@ ipcMain.handle('mtp:upload-dialog', async (_event, parentId: number, storageId?:
   })
   if (canceled || filePaths.length === 0) return { canceled: true }
 
-  for (const filePath of filePaths) {
-    await mtpManager.uploadFile(filePath, parentId, storageId)
+  const blockerId = powerSaveBlocker.start('prevent-app-suspension')
+  try {
+    for (const filePath of filePaths) {
+      await mtpManager.uploadFile(filePath, parentId, storageId)
+    }
+    return { canceled: false, count: filePaths.length }
+  } catch (e: any) {
+    if (e.message === 'CANCELED') return { canceled: true }
+    throw e
+  } finally {
+    powerSaveBlocker.stop(blockerId)
   }
-  return { canceled: false, count: filePaths.length }
 })
 
 ipcMain.handle('mtp:upload-paths', async (_event, filePaths: string[], parentId: number, storageId?: number) => {
-  for (const filePath of filePaths) {
-    await mtpManager.uploadFile(filePath, parentId, storageId)
+  const blockerId = powerSaveBlocker.start('prevent-app-suspension')
+  try {
+    for (const filePath of filePaths) {
+      await mtpManager.uploadFile(filePath, parentId, storageId)
+    }
+    return { canceled: false, count: filePaths.length }
+  } catch (e: any) {
+    if (e.message === 'CANCELED') return { canceled: true }
+    throw e
+  } finally {
+    powerSaveBlocker.stop(blockerId)
   }
-  return { count: filePaths.length }
 })
 
 ipcMain.handle('mtp:mkdir', async (_event, name: string, parentId: number, storageId?: number) => {

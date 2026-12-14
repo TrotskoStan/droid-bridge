@@ -2,10 +2,22 @@
 #include <string>
 #include <sstream>
 #include <vector>
+#include <queue>
+#include <mutex>
+#include <condition_variable>
+#include <thread>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <sys/stat.h>
 #include "libmtp.h"
+
+static std::atomic<bool> g_cancel_transfer{false};
+static std::atomic<bool> g_running{true};
+static std::mutex g_queue_mtx;
+static std::condition_variable g_queue_cv;
+static std::queue<std::string> g_cmd_queue;
 
 static std::string escape_json(const char* s) {
     if (!s) return "";
@@ -40,11 +52,20 @@ static std::string base64_encode(const unsigned char* data, size_t len) {
 }
 
 static int progress_callback(uint64_t const sent, uint64_t const total, void const * const data) {
-    static int last_pct = -1;
-    int pct = (total > 0) ? (int)((sent * 100) / total) : 0;
-    if (pct != last_pct || sent == total) {
-        last_pct = pct;
-        std::cout << "{\"event\":\"progress\",\"sent\":" << sent << ",\"total\":" << total << ",\"percent\":" << pct << "}" << std::endl;
+    if (g_cancel_transfer.load()) {
+        return 1; // Прерываем передачу в libmtp без закрытия USB-сессии
+    }
+
+    static auto last_emit = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    auto now = std::chrono::steady_clock::now();
+    auto diff_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_emit).count();
+
+    if (sent == 0 || sent >= total || diff_ms >= 150) {
+        last_emit = now;
+        int pct = (total > 0) ? (int)((sent * 100ULL) / total) : 0;
+        std::cout << "{\"event\":\"progress\",\"sent\":" << sent
+                  << ",\"total\":" << total
+                  << ",\"percent\":" << pct << "}" << std::endl;
     }
     return 0;
 }
@@ -93,7 +114,6 @@ int main() {
     LIBMTP_Get_Storage(device, 0);
     char* model = LIBMTP_Get_Modelname(device);
     char* friendly = LIBMTP_Get_Friendlyname(device);
-
     uint32_t default_storage = device->storage ? device->storage->id : 0;
 
     std::cout << "{\"event\":\"ready\",\"model\":\"" << escape_json(model)
@@ -119,9 +139,36 @@ int main() {
     if (model) free(model);
     if (friendly) free(friendly);
 
-    std::string line;
-    while (std::getline(std::cin, line)) {
-        if (line.empty()) continue;
+    // Отдельный поток чтения stdin позволяет поймать команду "cancel" во время скачивания/загрузки
+    std::thread reader_thread([]() {
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            if (line.empty()) continue;
+            if (line == "cancel") {
+                g_cancel_transfer.store(true);
+                continue;
+            }
+            {
+                std::lock_guard<std::mutex> lock(g_queue_mtx);
+                g_cmd_queue.push(line);
+            }
+            g_queue_cv.notify_one();
+            if (line == "quit" || line == "exit") break;
+        }
+        g_running.store(false);
+        g_queue_cv.notify_all();
+    });
+
+    while (true) {
+        std::string line;
+        {
+            std::unique_lock<std::mutex> lock(g_queue_mtx);
+            g_queue_cv.wait(lock, []() { return !g_cmd_queue.empty() || !g_running.load(); });
+            if (g_cmd_queue.empty() && !g_running.load()) break;
+            line = g_cmd_queue.front();
+            g_cmd_queue.pop();
+        }
+
         auto args = split_args(line);
         if (args.empty()) continue;
         std::string cmd = args[0];
@@ -153,17 +200,107 @@ int main() {
             }
             std::cout << "]}" << std::endl;
         }
-        else if (cmd == "get" && args.size() >= 3) {
+        else if (cmd == "thumb" && args.size() >= 2) {
+            uint32_t id = (uint32_t)std::stoul(args[1]);
+            unsigned char *data = nullptr;
+            unsigned int size = 0;
+            int ret = LIBMTP_Get_Thumbnail(device, id, &data, &size);
+            if (ret == 0 && data && size > 0) {
+                std::string b64 = base64_encode(data, size);
+                free(data);
+                std::cout << "{\"event\":\"thumb\",\"id\":" << id << ",\"data\":\"" << b64 << "\"}" << std::endl;
+            } else {
+                if (data) free(data);
+                std::cout << "{\"event\":\"thumb\",\"id\":" << id << ",\"data\":\"\"}" << std::endl;
+            }
+        }
+               else if (cmd == "get" && args.size() >= 3) {
+            g_cancel_transfer.store(false);
             uint32_t id = (uint32_t)std::stoul(args[1]);
             std::string dest = args[2];
-            int ret = LIBMTP_Get_File_To_File(device, id, dest.c_str(), progress_callback, nullptr);
-            if (ret == 0) {
+            uint64_t total_size = (args.size() >= 4) ? std::stoull(args[3]) : 0;
+
+            FILE* fp = fopen(dest.c_str(), "wb");
+            if (!fp) {
+                std::cout << "{\"event\":\"error\",\"cmd\":\"get\",\"message\":\"Не удалось создать файл на Mac\"}" << std::endl;
+                continue;
+            }
+
+            const uint32_t CHUNK_SIZE = 4 * 1024 * 1024; // 4 МБ за один USB-запрос
+            uint64_t offset = 0;
+            bool ok = true;
+            bool fallback_needed = false;
+
+            while (true) {
+                if (g_cancel_transfer.load()) {
+                    ok = false;
+                    break;
+                }
+
+                uint32_t to_read = CHUNK_SIZE;
+                if (total_size > 0 && offset + to_read > total_size) {
+                    to_read = (uint32_t)(total_size - offset);
+                }
+                if (total_size > 0 && to_read == 0) {
+                    break;
+                }
+
+                unsigned char* chunk = nullptr;
+                unsigned int actual = 0;
+                int ret = LIBMTP_GetPartialObject(device, id, offset, to_read, &chunk, &actual);
+
+                if (ret != 0) {
+                    if (chunk) free(chunk);
+                    LIBMTP_Clear_Errorstack(device);
+                    if (offset == 0) {
+                        fallback_needed = true;
+                    } else {
+                        ok = false;
+                    }
+                    break;
+                }
+
+                if (actual > 0 && chunk) {
+                    size_t written = fwrite(chunk, 1, actual, fp);
+                    free(chunk);
+                    if (written != actual) {
+                        ok = false;
+                        break;
+                    }
+                    offset += actual;
+                    progress_callback(offset, total_size > 0 ? total_size : offset, nullptr);
+                } else {
+                    if (chunk) free(chunk);
+                    break;
+                }
+
+                if (total_size > 0 && offset >= total_size) {
+                    break;
+                }
+                if (actual < to_read) {
+                    break;
+                }
+            }
+
+            fclose(fp);
+
+            if (fallback_needed) {
+                int ret = LIBMTP_Get_File_To_File(device, id, dest.c_str(), progress_callback, nullptr);
+                ok = (ret == 0);
+            }
+
+            if (g_cancel_transfer.load()) {
+                std::remove(dest.c_str());
+                std::cout << "{\"event\":\"canceled\",\"cmd\":\"get\",\"id\":" << id << "}" << std::endl;
+            } else if (ok) {
                 std::cout << "{\"event\":\"done\",\"cmd\":\"get\",\"id\":" << id << "}" << std::endl;
             } else {
-                std::cout << "{\"event\":\"error\",\"cmd\":\"get\",\"message\":\"Ошибка скачивания файла\"}" << std::endl;
+                std::remove(dest.c_str());
+                std::cout << "{\"event\":\"error\",\"cmd\":\"get\",\"message\":\"Ошибка скачивания файла (обрыв USB или ошибка чтения)\"}" << std::endl;
             }
         }
         else if (cmd == "put" && args.size() >= 3) {
+            g_cancel_transfer.store(false);
             std::string src = args[1];
             uint32_t parent_id = (args[2] != "0") ? (uint32_t)std::stoul(args[2]) : 0xffffffff;
             uint32_t storage_id = (args.size() >= 4) ? (uint32_t)std::stoul(args[3]) : default_storage;
@@ -187,10 +324,13 @@ int main() {
             uint32_t new_id = meta->item_id;
             LIBMTP_destroy_file_t(meta);
 
-            if (ret == 0) {
+            if (g_cancel_transfer.load()) {
+                if (new_id > 0) LIBMTP_Delete_Object(device, new_id); // Удаляем битый недозалитый файл на телефоне
+                std::cout << "{\"event\":\"canceled\",\"cmd\":\"put\"}" << std::endl;
+            } else if (ret == 0) {
                 std::cout << "{\"event\":\"done\",\"cmd\":\"put\",\"id\":" << new_id << "}" << std::endl;
             } else {
-                std::cout << "{\"event\":\"error\",\"cmd\":\"put\",\"message\":\"Ошибка отправки файла на телефон\"}" << std::endl;
+                std::cout << "{\"event\":\"error\",\"cmd\":\"put\",\"message\":\"Ошибка отправки файла на телефон (проверьте свободное место и формат памяти)\"}" << std::endl;
             }
         }
         else if (cmd == "mkdir" && args.size() >= 3) {
@@ -232,25 +372,12 @@ int main() {
                 std::cout << "{\"event\":\"error\",\"cmd\":\"rename\",\"message\":\"Не удалось переименовать\"}" << std::endl;
             }
         }
-        else if (cmd == "thumb" && args.size() >= 2) {
-            uint32_t id = (uint32_t)std::stoul(args[1]);
-            unsigned char *data = nullptr;
-            unsigned int size = 0;
-            int ret = LIBMTP_Get_Thumbnail(device, id, &data, &size);
-            if (ret == 0 && data && size > 0) {
-                std::string b64 = base64_encode(data, size);
-                free(data);
-                std::cout << "{\"event\":\"thumb\",\"id\":" << id << ",\"data\":\"" << b64 << "\"}" << std::endl;
-            } else {
-                if (data) free(data);
-                std::cout << "{\"event\":\"thumb\",\"id\":" << id << ",\"data\":\"\"}" << std::endl;
-            }
-        }
         else {
             std::cout << "{\"event\":\"error\",\"message\":\"Неизвестная команда\"}" << std::endl;
         }
     }
 
+    if (reader_thread.joinable()) reader_thread.detach();
     LIBMTP_Release_Device(device);
     return 0;
 }

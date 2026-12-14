@@ -454,3 +454,45 @@ body {
     overflow: hidden;
   }
 }
+
+
+.transfer-panel {
+  background: #252528;
+  border-top: 1px solid #3a3a3c;
+  padding: 10px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+
+  &__top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+
+    strong {
+      color: #fff;
+      font-weight: 500;
+    }
+  }
+
+  &__bar {
+    height: 6px;
+    background: #3a3a3c;
+    border-radius: 3px;
+    overflow: hidden;
+
+    .fill {
+      height: 100%;
+      background: #0a84ff;
+      transition: width 0.15s linear;
+    }
+  }
+
+  &__meta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: #98989d;
+  }
+}

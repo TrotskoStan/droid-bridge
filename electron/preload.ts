@@ -5,7 +5,7 @@ contextBridge.exposeInMainWorld('mtp', {
   disconnect: () => ipcRenderer.invoke('mtp:disconnect'),
   ls: (parentId: number, storageId?: number) => ipcRenderer.invoke('mtp:ls', parentId, storageId),
   thumb: (id: number) => ipcRenderer.invoke('mtp:thumb', id),
-  download: (id: number, fileName: string) => ipcRenderer.invoke('mtp:download', id, fileName),
+  download: (id: number, fileName: string, fileSize?: number) => ipcRenderer.invoke('mtp:download', id, fileName, fileSize),
   uploadDialog: (parentId: number, storageId?: number) => ipcRenderer.invoke('mtp:upload-dialog', parentId, storageId),
   uploadPaths: (paths: string[], parentId: number, storageId?: number) =>
     ipcRenderer.invoke('mtp:upload-paths', paths, parentId, storageId),

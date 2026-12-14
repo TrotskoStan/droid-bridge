@@ -116,6 +116,8 @@ class MtpManager {
 
                         if (msg.event === 'error') {
                             current.reject(new Error(msg.message || 'Ошибка операции MTP'))
+                        } else if (msg.event === 'canceled') {
+                            current.reject(new Error('CANCELED'))
                         } else {
                             current.resolve(msg)
                         }
@@ -178,8 +180,8 @@ class MtpManager {
         })
     }
 
-    public async downloadFile(id: number, destPath: string): Promise<void> {
-        await this.sendCommand(`get ${id} "${destPath}"`)
+    public async downloadFile(id: number, destPath: string, fileSize = 0): Promise<void> {
+        await this.sendCommand(`get ${id} "${destPath}" ${fileSize}`)
     }
 
     public async uploadFile(srcPath: string, parentId = 0, storageId?: number): Promise<void> {
@@ -220,6 +222,16 @@ class MtpManager {
             win.webContents.send(channel, data)
         } else {
             win.webContents.send(channel)
+        }
+    }
+
+    public cancelTransfer(): void {
+        if (this.proc) {
+            try {
+                this.proc.stdin.write('cancel\n')
+            } catch {
+                // ignore
+            }
         }
     }
 }
