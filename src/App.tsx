@@ -1,12 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.scss'
 
+interface MtpStorage {
+  id: number
+  name: string
+  totalSpace: number
+  freeSpace: number
+}
+
 interface DeviceInfo {
   model: string
   name: string
-  storageId: number
-  totalSpace: number
-  freeSpace: number
+  storages: MtpStorage[]
 }
 
 interface MtpItem {
@@ -28,12 +33,12 @@ declare global {
     mtp: {
       connect: () => Promise<DeviceInfo>
       disconnect: () => Promise<void>
-      ls: (parentId: number) => Promise<MtpItem[]>
+      ls: (parentId: number, storageId?: number) => Promise<MtpItem[]>
       download: (id: number, fileName: string) => Promise<{ canceled: boolean; filePath?: string }>
-      uploadDialog: (parentId: number) => Promise<{ canceled: boolean; count?: number }>
-      uploadPaths: (paths: string[], parentId: number) => Promise<{ count: number }>
+      uploadDialog: (parentId: number, storageId?: number) => Promise<{ canceled: boolean; count?: number }>
+      uploadPaths: (paths: string[], parentId: number, storageId?: number) => Promise<{ count: number }>
       getPathForFile: (file: File) => string
-      mkdir: (name: string, parentId: number) => Promise<void>
+      mkdir: (name: string, parentId: number, storageId?: number) => Promise<void>
       rm: (id: number) => Promise<void>
       rename: (id: number, newName: string) => Promise<void>
       onProgress: (cb: (data: { sent: number; total: number; percent: number }) => void) => () => void
@@ -65,8 +70,17 @@ function formatDate(unix: number): string {
   })
 }
 
+function getStorageLabel(storage: MtpStorage, index: number): string {
+  const lower = storage.name.toLowerCase()
+  if (lower.includes('card') || lower.includes('sd') || index > 0) {
+    return storage.name && storage.name !== 'Storage' ? `SD-карта (${storage.name})` : 'SD-карта'
+  }
+  return 'Внутренняя память'
+}
+
 export function App() {
   const [device, setDevice] = useState<DeviceInfo | null>(null)
+  const [activeStorageId, setActiveStorageId] = useState<number | undefined>(undefined)
   const [items, setItems] = useState<MtpItem[]>([])
   const [crumbs, setCrumbs] = useState<Crumb[]>([{ id: 0, name: 'Внутренняя память' }])
   const [selectedId, setSelectedId] = useState<number | null>(null)
@@ -76,15 +90,13 @@ export function App() {
   const [error, setError] = useState<string | null>(null)
   const [statusText, setStatusText] = useState('Готов к подключению')
 
-  // Модальное окно для создания папки и переименования
   const [modalMode, setModalMode] = useState<'mkdir' | 'rename' | null>(null)
   const [modalInput, setModalInput] = useState('')
-
-  // Для подсчёта скорости передачи (МБ/с)
   const transferStartRef = useRef<{ time: number; bytes: number }>({ time: 0, bytes: 0 })
 
   const currentFolderId = crumbs[crumbs.length - 1]?.id ?? 0
   const selectedItem = items.find((i) => i.id === selectedId) || null
+  const activeStorage = device?.storages.find((s) => s.id === activeStorageId) || device?.storages[0]
 
   useEffect(() => {
     const offProgress = window.mtp.onProgress((data) => {
@@ -99,6 +111,7 @@ export function App() {
 
     const offDisconnect = window.mtp.onDisconnected(() => {
       setDevice(null)
+      setActiveStorageId(undefined)
       setItems([])
       setStatusText('Устройство отключено')
     })
@@ -109,15 +122,17 @@ export function App() {
     }
   }, [])
 
-  const openFolder = async (folderId: number, nextCrumbs?: Crumb[]) => {
+  const openFolder = async (folderId: number, nextCrumbs?: Crumb[], targetStorageId?: number) => {
     if (loading) return
+    const stId = targetStorageId ?? activeStorageId
     setLoading(true)
     setError(null)
     setStatusText('Чтение папки по USB...')
     try {
-      const list = await window.mtp.ls(folderId)
+      const list = await window.mtp.ls(folderId, stId)
       setItems(list)
       setSelectedId(null)
+      if (targetStorageId !== undefined) setActiveStorageId(targetStorageId)
       if (nextCrumbs) setCrumbs(nextCrumbs)
       setStatusText(`Объектов: ${list.length}`)
     } catch (e: any) {
@@ -128,7 +143,12 @@ export function App() {
     }
   }
 
-  const refreshCurrent = () => openFolder(currentFolderId)
+  const refreshCurrent = () => openFolder(currentFolderId, undefined, activeStorageId)
+
+  const selectStorage = (storage: MtpStorage, index: number) => {
+    const label = getStorageLabel(storage, index)
+    openFolder(0, [{ id: 0, name: label }], storage.id)
+  }
 
   const handleConnect = async () => {
     setLoading(true)
@@ -137,9 +157,14 @@ export function App() {
     try {
       const info = await window.mtp.connect()
       setDevice(info)
-      const rootCrumbs = [{ id: 0, name: 'Внутренняя память' }]
-      setCrumbs(rootCrumbs)
-      const list = await window.mtp.ls(0)
+      const firstStorage = info.storages[0]
+      const initialStorageId = firstStorage?.id
+      setActiveStorageId(initialStorageId)
+
+      const rootLabel = firstStorage ? getStorageLabel(firstStorage, 0) : 'Внутренняя память'
+      setCrumbs([{ id: 0, name: rootLabel }])
+
+      const list = await window.mtp.ls(0, initialStorageId)
       setItems(list)
       setSelectedId(null)
       setStatusText(`Объектов: ${list.length}`)
@@ -180,7 +205,7 @@ export function App() {
     setError(null)
     transferStartRef.current = { time: 0, bytes: 0 }
     try {
-      const res = await window.mtp.uploadDialog(currentFolderId)
+      const res = await window.mtp.uploadDialog(currentFolderId, activeStorageId)
       if (!res.canceled) {
         await refreshCurrent()
         setStatusText(`Загружено файлов: ${res.count}`)
@@ -207,7 +232,7 @@ export function App() {
     setError(null)
     transferStartRef.current = { time: 0, bytes: 0 }
     try {
-      await window.mtp.uploadPaths(paths, currentFolderId)
+      await window.mtp.uploadPaths(paths, currentFolderId, activeStorageId)
       await refreshCurrent()
       setStatusText(`Загружено по Drag & Drop: ${paths.length}`)
     } catch (e: any) {
@@ -244,7 +269,7 @@ export function App() {
     setError(null)
     try {
       if (modalMode === 'mkdir') {
-        await window.mtp.mkdir(name, currentFolderId)
+        await window.mtp.mkdir(name, currentFolderId, activeStorageId)
       } else if (modalMode === 'rename' && selectedItem) {
         await window.mtp.rename(selectedItem.id, name)
       }
@@ -256,22 +281,26 @@ export function App() {
     }
   }
 
-  const usedSpace = device ? device.totalSpace - device.freeSpace : 0
-  const usedPercent = device && device.totalSpace > 0 ? Math.round((usedSpace / device.totalSpace) * 100) : 0
+  const usedSpace = activeStorage ? activeStorage.totalSpace - activeStorage.freeSpace : 0
+  const usedPercent =
+    activeStorage && activeStorage.totalSpace > 0 ? Math.round((usedSpace / activeStorage.totalSpace) * 100) : 0
 
   return (
     <div className="finder-app">
       <aside className="sidebar">
         <div className="sidebar__section">
-          <div className="sidebar__title">Устройства</div>
+          <div className="sidebar__title">{device ? device.name : 'Устройства'}</div>
           {device ? (
-            <div
-              className="sidebar__item active"
-              onClick={() => openFolder(0, [{ id: 0, name: 'Внутренняя память' }])}
-            >
-              <span>📱</span>
-              <span>{device.name}</span>
-            </div>
+            device.storages.map((st, idx) => (
+              <div
+                key={st.id}
+                className={`sidebar__item ${activeStorageId === st.id ? 'active' : ''}`}
+                onClick={() => selectStorage(st, idx)}
+              >
+                <span>{idx === 0 ? '📱' : '💾'}</span>
+                <span>{getStorageLabel(st, idx)}</span>
+              </div>
+            ))
           ) : (
             <div className="sidebar__item" onClick={handleConnect}>
               <span>🔌</span>
@@ -291,7 +320,7 @@ export function App() {
                   className="sidebar__item"
                   onClick={() =>
                     openFolder(dir.id, [
-                      { id: 0, name: 'Внутренняя память' },
+                      { id: 0, name: crumbs[0]?.name || 'Память' },
                       { id: dir.id, name: dir.name }
                     ])
                   }
@@ -303,14 +332,14 @@ export function App() {
           </div>
         )}
 
-        {device && (
+        {device && activeStorage && (
           <div className="sidebar__storage">
             <div>{device.model}</div>
             <div className="bar">
               <div className="fill" style={{ width: `${usedPercent}%` }} />
             </div>
             <div>
-              Свободно {formatBytes(device.freeSpace)} из {formatBytes(device.totalSpace)}
+              Свободно {formatBytes(activeStorage.freeSpace)} из {formatBytes(activeStorage.totalSpace)}
             </div>
           </div>
         )}

@@ -41,8 +41,8 @@ ipcMain.handle('mtp:disconnect', () => {
   mtpManager.disconnect()
 })
 
-ipcMain.handle('mtp:ls', async (_event, parentId: number) => {
-  return await mtpManager.listDir(parentId)
+ipcMain.handle('mtp:ls', async (_event, parentId: number, storageId?: number) => {
+  return await mtpManager.listDir(parentId, storageId)
 })
 
 ipcMain.handle('mtp:download', async (_event, id: number, fileName: string) => {
@@ -56,7 +56,7 @@ ipcMain.handle('mtp:download', async (_event, id: number, fileName: string) => {
   return { canceled: false, filePath }
 })
 
-ipcMain.handle('mtp:upload-dialog', async (_event, parentId: number) => {
+ipcMain.handle('mtp:upload-dialog', async (_event, parentId: number, storageId?: number) => {
   if (!win) return { canceled: true }
   const { canceled, filePaths } = await dialog.showOpenDialog(win, {
     properties: ['openFile', 'multiSelections']
@@ -64,21 +64,22 @@ ipcMain.handle('mtp:upload-dialog', async (_event, parentId: number) => {
   if (canceled || filePaths.length === 0) return { canceled: true }
 
   for (const filePath of filePaths) {
-    await mtpManager.uploadFile(filePath, parentId)
+    await mtpManager.uploadFile(filePath, parentId, storageId)
   }
   return { canceled: false, count: filePaths.length }
 })
 
-ipcMain.handle('mtp:upload-paths', async (_event, filePaths: string[], parentId: number) => {
+ipcMain.handle('mtp:upload-paths', async (_event, filePaths: string[], parentId: number, storageId?: number) => {
   for (const filePath of filePaths) {
-    await mtpManager.uploadFile(filePath, parentId)
+    await mtpManager.uploadFile(filePath, parentId, storageId)
   }
   return { count: filePaths.length }
 })
 
-ipcMain.handle('mtp:mkdir', async (_event, name: string, parentId: number) => {
-  await mtpManager.createFolder(name, parentId)
+ipcMain.handle('mtp:mkdir', async (_event, name: string, parentId: number, storageId?: number) => {
+  await mtpManager.createFolder(name, parentId, storageId)
 })
+
 
 ipcMain.handle('mtp:rm', async (_event, id: number) => {
   await mtpManager.deleteObject(id)

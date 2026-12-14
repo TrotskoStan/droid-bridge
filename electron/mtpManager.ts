@@ -3,12 +3,17 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { app, BrowserWindow } from 'electron'
 
+export interface MtpStorage {
+  id: number
+  name: string
+  totalSpace: number
+  freeSpace: number
+}
+
 export interface MtpDeviceInfo {
   model: string
   name: string
-  storageId: number
-  totalSpace: number
-  freeSpace: number
+  storages: MtpStorage[]
 }
 
 export interface MtpItem {
@@ -44,7 +49,7 @@ class MtpManager {
         'killall -9 adb "Android File Transfer Agent" ptpcamerad mscamerad-xpc icdd 2>/dev/null || true'
       )
     } catch {
-      // Игнорируем
+      // ignore
     }
   }
 
@@ -89,9 +94,7 @@ class MtpManager {
             resolve({
               model: msg.model || 'Android',
               name: msg.name || 'Android Device',
-              storageId: msg.storageId || 0,
-              totalSpace: msg.totalSpace || 0,
-              freeSpace: msg.freeSpace || 0
+              storages: Array.isArray(msg.storages) ? msg.storages : []
             })
             return
           }
@@ -118,7 +121,7 @@ class MtpManager {
             this.processNext()
           }
         } catch {
-          // Пропускаем отладочный вывод libmtp
+          // ignore
         }
       })
 
@@ -162,8 +165,9 @@ class MtpManager {
     })
   }
 
-  public async listDir(parentId = 0): Promise<MtpItem[]> {
-    const res = await this.sendCommand(`ls ${parentId}`)
+  public async listDir(parentId = 0, storageId?: number): Promise<MtpItem[]> {
+    const cmd = storageId ? `ls ${parentId} ${storageId}` : `ls ${parentId}`
+    const res = await this.sendCommand(cmd)
     const items: MtpItem[] = res.items || []
     return items.sort((a, b) => {
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1
@@ -175,12 +179,14 @@ class MtpManager {
     await this.sendCommand(`get ${id} "${destPath}"`)
   }
 
-    public async uploadFile(srcPath: string, parentId = 0): Promise<void> {
-    await this.sendCommand(`put "${srcPath}" ${parentId}`)
+  public async uploadFile(srcPath: string, parentId = 0, storageId?: number): Promise<void> {
+    const cmd = storageId ? `put "${srcPath}" ${parentId} ${storageId}` : `put "${srcPath}" ${parentId}`
+    await this.sendCommand(cmd)
   }
 
-  public async createFolder(name: string, parentId = 0): Promise<void> {
-    await this.sendCommand(`mkdir "${name}" ${parentId}`)
+  public async createFolder(name: string, parentId = 0, storageId?: number): Promise<void> {
+    const cmd = storageId ? `mkdir "${name}" ${parentId} ${storageId}` : `mkdir "${name}" ${parentId}`
+    await this.sendCommand(cmd)
   }
 
   public async deleteObject(id: number): Promise<void> {

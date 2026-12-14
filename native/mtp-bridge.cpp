@@ -81,14 +81,26 @@ int main() {
     char* friendly = LIBMTP_Get_Friendlyname(device);
 
     uint32_t default_storage = device->storage ? device->storage->id : 0;
-    uint64_t total_space = device->storage ? device->storage->MaxCapacity : 0;
-    uint64_t free_space = device->storage ? device->storage->FreeSpaceInBytes : 0;
 
     std::cout << "{\"event\":\"ready\",\"model\":\"" << escape_json(model)
               << "\",\"name\":\"" << escape_json(friendly)
-              << "\",\"storageId\":" << default_storage
-              << ",\"totalSpace\":" << total_space
-              << ",\"freeSpace\":" << free_space << "}" << std::endl;
+              << "\",\"storages\":[";
+
+    LIBMTP_devicestorage_t *st = device->storage;
+    bool first_st = true;
+    while (st) {
+        if (!first_st) std::cout << ",";
+        first_st = false;
+        const char* desc = (st->StorageDescription && strlen(st->StorageDescription) > 0)
+            ? st->StorageDescription
+            : (st->VolumeIdentifier ? st->VolumeIdentifier : "Storage");
+        std::cout << "{\"id\":" << st->id
+                  << ",\"name\":\"" << escape_json(desc) << "\""
+                  << ",\"totalSpace\":" << st->MaxCapacity
+                  << ",\"freeSpace\":" << st->FreeSpaceInBytes << "}";
+        st = st->next;
+    }
+    std::cout << "]}" << std::endl;
 
     if (model) free(model);
     if (friendly) free(friendly);
@@ -108,7 +120,7 @@ int main() {
             uint32_t storage_id = (args.size() > 2) ? (uint32_t)std::stoul(args[2]) : default_storage;
 
             LIBMTP_file_t *files = LIBMTP_Get_Files_And_Folders(device, storage_id, parent_id);
-            std::cout << "{\"event\":\"ls\",\"parentId\":" << parent_id << ",\"items\":[";
+            std::cout << "{\"event\":\"ls\",\"parentId\":" << parent_id << ",\"storageId\":" << storage_id << ",\"items\":[";
             bool first = true;
             LIBMTP_file_t *cur = files;
             while (cur) {
@@ -140,8 +152,10 @@ int main() {
         else if (cmd == "put" && args.size() >= 3) {
             std::string src = args[1];
             uint32_t parent_id = (args[2] != "0") ? (uint32_t)std::stoul(args[2]) : 0xffffffff;
-            struct stat st;
-            if (stat(src.c_str(), &st) != 0) {
+            uint32_t storage_id = (args.size() >= 4) ? (uint32_t)std::stoul(args[3]) : default_storage;
+
+            struct stat st_file;
+            if (stat(src.c_str(), &st_file) != 0) {
                 std::cout << "{\"event\":\"error\",\"cmd\":\"put\",\"message\":\"Локальный файл не найден\"}" << std::endl;
                 continue;
             }
@@ -150,9 +164,9 @@ int main() {
 
             LIBMTP_file_t *meta = LIBMTP_new_file_t();
             meta->filename = strdup(fname.c_str());
-            meta->filesize = (uint64_t)st.st_size;
+            meta->filesize = (uint64_t)st_file.st_size;
             meta->parent_id = parent_id;
-            meta->storage_id = default_storage;
+            meta->storage_id = storage_id;
             meta->filetype = LIBMTP_FILETYPE_UNKNOWN;
 
             int ret = LIBMTP_Send_File_From_File(device, src.c_str(), meta, progress_callback, nullptr);
@@ -168,8 +182,10 @@ int main() {
         else if (cmd == "mkdir" && args.size() >= 3) {
             std::string name = args[1];
             uint32_t parent_id = (args[2] != "0") ? (uint32_t)std::stoul(args[2]) : 0xffffffff;
+            uint32_t storage_id = (args.size() >= 4) ? (uint32_t)std::stoul(args[3]) : default_storage;
+
             char* cname = strdup(name.c_str());
-            uint32_t new_id = LIBMTP_Create_Folder(device, cname, parent_id, default_storage);
+            uint32_t new_id = LIBMTP_Create_Folder(device, cname, parent_id, storage_id);
             free(cname);
             if (new_id > 0) {
                 std::cout << "{\"event\":\"done\",\"cmd\":\"mkdir\",\"id\":" << new_id << "}" << std::endl;
