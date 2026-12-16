@@ -37,4 +37,4 @@ export interface TransferState {
 
 export type ViewMode = 'list' | 'grid'
 export type ModalMode = 'mkdir' | 'rename'
-export type MenuAction = 'download' | 'rename' | 'delete'
+export type MenuAction = 'download' | 'copy' | 'paste' | 'rename' | 'delete'

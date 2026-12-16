@@ -1,3 +1,4 @@
+import type { SelectionModifiers } from '../../hooks/useSelection'
 import type { MtpItem, ViewMode } from '../../types/mtp'
 import { FileCard } from './FileCard'
 import { FileRow } from './FileRow'
@@ -5,9 +6,10 @@ import { FileRow } from './FileRow'
 interface FileBrowserProps {
   items: MtpItem[]
   viewMode: ViewMode
-  selectedId: number | null
+  selectedSet: Set<number>
   error: string | null
-  onSelect: (id: number | null) => void
+  onSelectItem: (id: number, modifiers: SelectionModifiers) => void
+  onClearSelection: () => void
   onOpen: (item: MtpItem) => void
   onContextMenu: (item: MtpItem) => void
 }
@@ -15,22 +17,30 @@ interface FileBrowserProps {
 export function FileBrowser({
   items,
   viewMode,
-  selectedId,
+  selectedSet,
   error,
-  onSelect,
+  onSelectItem,
+  onClearSelection,
   onOpen,
   onContextMenu
 }: FileBrowserProps) {
+  const handleItemClick = (e: React.MouseEvent, item: MtpItem) => {
+    onSelectItem(item.id, {
+      metaKey: e.metaKey,
+      ctrlKey: e.ctrlKey,
+      shiftKey: e.shiftKey
+    })
+  }
+
   const handleItemContextMenu = (e: React.MouseEvent, item: MtpItem) => {
     e.preventDefault()
-    onSelect(item.id)
     onContextMenu(item)
   }
 
   return (
     <div
       className="file-list"
-      onClick={(e) => e.target === e.currentTarget && onSelect(null)}
+      onClick={(e) => e.target === e.currentTarget && onClearSelection()}
     >
       {error && (
         <div className="error-box" style={{ marginBottom: 10 }}>
@@ -52,8 +62,8 @@ export function FileBrowser({
               <FileRow
                 key={item.id}
                 item={item}
-                selected={selectedId === item.id}
-                onSelect={() => onSelect(item.id)}
+                selected={selectedSet.has(item.id)}
+                onSelect={(e) => handleItemClick(e, item)}
                 onOpen={() => onOpen(item)}
                 onContextMenu={(e) => handleItemContextMenu(e, item)}
               />
@@ -63,14 +73,14 @@ export function FileBrowser({
       ) : (
         <div
           className="file-grid"
-          onClick={(e) => e.target === e.currentTarget && onSelect(null)}
+          onClick={(e) => e.target === e.currentTarget && onClearSelection()}
         >
           {items.map((item) => (
             <FileCard
               key={item.id}
               item={item}
-              selected={selectedId === item.id}
-              onSelect={() => onSelect(item.id)}
+              selected={selectedSet.has(item.id)}
+              onSelect={(e) => handleItemClick(e, item)}
               onOpen={() => onOpen(item)}
               onContextMenu={(e) => handleItemContextMenu(e, item)}
             />

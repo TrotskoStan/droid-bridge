@@ -6,7 +6,7 @@ import { ItemPreview } from './ItemPreview'
 export interface FileItemViewProps {
   item: MtpItem
   selected: boolean
-  onSelect: () => void
+  onSelect: (e: React.MouseEvent) => void
   onOpen: () => void
   onContextMenu: (e: React.MouseEvent) => void
 }
