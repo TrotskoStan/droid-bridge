@@ -26,4 +26,4 @@ dist-ssr
 dist-electron
 release
 
-*context*
+PROJECT_CONTEXT.md
